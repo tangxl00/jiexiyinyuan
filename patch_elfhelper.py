@@ -62,18 +62,25 @@ static const uint8_t* macho_find_symbol(const MachOImageInfo& mi, const char* wa
 }
 static LibAppInfo findSnapshotsMachO(const uint8_t* base) {
 	MachOImageInfo mi = parse_macho(base);
+	const uint8_t* vm_data  = macho_find_symbol(mi, "_kDartVmSnapshotData");
+	const uint8_t* vm_text  = macho_find_symbol(mi, "_kDartVmSnapshotInstructions");
+	const uint8_t* iso_data = macho_find_symbol(mi, "_kDartIsolateSnapshotData");
+	const uint8_t* iso_text = macho_find_symbol(mi, "_kDartIsolateSnapshotInstructions");
+	if (vm_data && vm_text && iso_data && iso_text) {
+		// 4 separate symbols (Wuyu App layout)
+		return LibAppInfo{ .lib = base,
+			.vm_snapshot_data = vm_data, .vm_snapshot_instructions = vm_text,
+			.isolate_snapshot_data = iso_data, .isolate_snapshot_instructions = iso_text };
+	}
+	// fused snapshot: only 2 symbols, VM/isolate share one pair of blobs
 	const uint8_t* data = macho_find_symbol(mi, "_kDartSnapshotData");
 	const uint8_t* text = macho_find_symbol(mi, "_kDartSnapshotText");
-	if (!data) throw std::invalid_argument("Mach-O: Cannot find _kDartSnapshotData");
-	if (!text) throw std::invalid_argument("Mach-O: Cannot find _kDartSnapshotText");
-	// iOS fused snapshot: VM/isolate share one pair of blobs
-	return LibAppInfo{
-		.lib = base,
-		.vm_snapshot_data = data,
-		.vm_snapshot_instructions = text,
-		.isolate_snapshot_data = data,
-		.isolate_snapshot_instructions = text,
-	};
+	if (data && text) {
+		return LibAppInfo{ .lib = base,
+			.vm_snapshot_data = data, .vm_snapshot_instructions = text,
+			.isolate_snapshot_data = data, .isolate_snapshot_instructions = text };
+	}
+	throw std::invalid_argument("Mach-O: Cannot find Dart snapshot symbols (4 separate or 2 fused)");
 }
 '''
 if anchor in s and 'findSnapshotsMachO' not in s:
