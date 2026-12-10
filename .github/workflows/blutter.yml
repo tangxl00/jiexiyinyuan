@@ -39,6 +39,8 @@ jobs:
           # 修复 blutter 的 iOS Mach-O 支持坏桩（ElfHelper.cpp）
           cd ..
           python3 patch_elfhelper.py blutter/blutter/src/ElfHelper.cpp
+          # analysis 模式兼容：无压缩指针下 CSREG_DART_HEAP 缺失
+          python3 patch_analysis.py blutter/blutter
 
       # snapshot hash 必须与 App 内 AOT 完全一致，否则 VM 无法解析 snapshot。
       # 用 blutter 自带的 dartvm_make_version.py 生成带 hash 的 version.cc。
