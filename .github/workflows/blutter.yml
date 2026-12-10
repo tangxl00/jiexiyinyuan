@@ -1,0 +1,97 @@
+name: Extract SharkCrypto keys from Wuyu AOT
+
+# 手动触发：Actions 页面 -> Run workflow
+on:
+  workflow_dispatch:
+
+jobs:
+  blutter:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repo (contains App + Flutter from the decrypted IPA)
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            cmake ninja-build build-essential pkg-config \
+            libicu-dev libcapstone-dev python3 python3-pip git
+          python3 -m pip install --quiet requests pyelftools capstone
+
+      # blutter 的 CMakeLists 对 iOS target 只定义 DART_TARGET_OS_MACOS_IOS，
+      # 但 Dart 3.12 的 dart.cc 需要 DART_TARGET_OS_MACOS 外层宏，否则 #error。
+      - name: Clone blutter and patch iOS target-os macro
+        run: |
+          git clone --depth=1 https://github.com/worawit/blutter.git blutter
+          cd blutter
+          python3 - <<'PY'
+          p = 'scripts/CMakeLists.txt'
+          s = open(p, encoding='utf-8').read()
+          old = '\tset(target_os "DART_TARGET_OS_MACOS_IOS")'
+          new = '\tset(target_os "DART_TARGET_OS_MACOS;DART_TARGET_OS_MACOS_IOS")'
+          assert old in s, 'target_os pattern not found'
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          print('patched CMakeLists for iOS')
+          PY
+
+      # snapshot hash 必须与 App 内 AOT 完全一致，否则 VM 无法解析 snapshot。
+      # 用 blutter 自带的 dartvm_make_version.py 生成带 hash 的 version.cc。
+      - name: Clone Dart SDK 3.12.2 and generate version.cc with snapshot hash
+        run: |
+          cd blutter
+          mkdir -p dartsdk
+          git clone -b 3.12.2 --depth 1 --filter=blob:none --sparse \
+            https://github.com/dart-lang/sdk.git dartsdk/v3.12.2
+          cd dartsdk/v3.12.2
+          git sparse-checkout set runtime tools third_party/double-conversion
+          # 保险：某些 gcc 配置下 Dart 源码把 interface 当保留字，条件替换参数名。
+          python3 - <<'PY'
+          import re
+          for p in ['runtime/vm/class_finalizer.h', 'runtime/vm/class_finalizer.cc',
+                    'runtime/vm/object.cc']:
+              try:
+                  s = open(p, encoding='utf-8').read()
+              except FileNotFoundError:
+                  continue
+              orig = s
+              s = re.sub(r'\bconst Class& interface\b', 'const Class& iface', s)
+              s = re.sub(r'\bconst Type& interface\b', 'const Type& iface', s)
+              s = re.sub(r'\binterface_\b', 'iface', s)
+              if s != orig:
+                  open(p, 'w', encoding='utf-8').write(s)
+                  print('patched', p)
+          PY
+          cd ../..
+          python3 scripts/dartvm_make_version.py dartsdk/v3.12.2 \
+            ace654289f5abc240509fc941453ebc5
+          echo '--- version.cc hash ---'
+          grep -i SNAPSHOT_HASH dartsdk/v3.12.2/runtime/vm/version.cc
+
+      # 用 --dart-version 走"无 libflutter"路径：输入直接是 App (iOS AOT)。
+      # --no-analysis 省掉代码分析，只需对象池字符串。
+      - name: Run blutter on the iOS AOT snapshot
+        run: |
+          mkdir -p out
+          python3 blutter/blutter.py App out \
+            --dart-version 3.12.2_ios_arm64 --no-analysis 2>&1 | tee blutter_run.log
+
+      - name: Collect key strings from blutter output
+        run: |
+          echo '=== files ===' > key_hints.txt
+          find out -type f | head -50 >> key_hints.txt
+          echo '=== sign/shark/encrypt related lines ===' >> key_hints.txt
+          grep -rniE 'shark|signPrefix|signSuffix|encrypt|SharkCrypto|md5|aes|secret' \
+            out 2>/dev/null | head -300 >> key_hints.txt || true
+
+      - name: Upload blutter output as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blutter-out
+          path: |
+            out/
+            blutter_run.log
+            key_hints.txt
+          retention-days: 30
