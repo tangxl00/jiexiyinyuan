@@ -6,7 +6,7 @@ on:
 
 jobs:
   blutter:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
 
     steps:
@@ -50,6 +50,7 @@ jobs:
           # 保险：某些 gcc 配置下 Dart 源码把 interface 当保留字，条件替换参数名。
           python3 - <<'PY'
           import re
+          # (a) interface 关键字（部分 gcc 配置）
           for p in ['runtime/vm/class_finalizer.h', 'runtime/vm/class_finalizer.cc',
                     'runtime/vm/object.cc']:
               try:
@@ -62,7 +63,52 @@ jobs:
               s = re.sub(r'\binterface_\b', 'iface', s)
               if s != orig:
                   open(p, 'w', encoding='utf-8').write(s)
-                  print('patched', p)
+                  print('patched interface:', p)
+
+          # (b) Dart 3.12 regexp 模块的 C++20 严格性问题（clang 兼容）
+          # b1) ICU 常量：老 ICU 无 USET_SIMPLE_CASE_INSENSITIVE -> 用 USET_CASE_INSENSITIVE
+          for p in ['runtime/vm/regexp/regexp-compiler.cc',
+                    'runtime/vm/regexp/regexp-compiler-tonode.cc',
+                    'runtime/vm/regexp/regexp-parser.cc']:
+              try:
+                  s = open(p, encoding='utf-8').read()
+              except FileNotFoundError:
+                  continue
+              if 'USET_SIMPLE_CASE_INSENSITIVE' in s:
+                  s = s.replace('USET_SIMPLE_CASE_INSENSITIVE', 'USET_CASE_INSENSITIVE')
+                  open(p, 'w', encoding='utf-8').write(s)
+                  print('patched ICU const:', p)
+
+          # b2) dependent type 前缺 typename
+          for p in ['runtime/vm/regexp/regexp-bytecodes-inl.h',
+                    'runtime/vm/regexp/regexp-bytecode-generator.cc']:
+              try:
+                  s = open(p, encoding='utf-8').read()
+              except FileNotFoundError:
+                  continue
+              orig = s
+              s = s.replace('RegExpBytecodeOperandNames<bc>::Operand',
+                            'typename RegExpBytecodeOperandNames<bc>::Operand')
+              s = s.replace('get_underlying_or_self<EnumOrCType>::type',
+                            'typename get_underlying_or_self<EnumOrCType>::type')
+              s = s.replace('RegExpOperandTypeTraits<OperandType>::kCType',
+                            'typename RegExpOperandTypeTraits<OperandType>::kCType')
+              if s != orig:
+                  open(p, 'w', encoding='utf-8').write(s)
+                  print('patched typename:', p)
+
+          # b3) consteval 取址：GetOperandsTuple 是 consteval，&取址在 consteval 外不允许
+          #     改为非 consteval 的 constexpr，规避 clang "cannot take address" 错误
+          p = 'runtime/vm/regexp/regexp-bytecodes-inl.h'
+          try:
+              s = open(p, encoding='utf-8').read()
+              if 'static consteval auto GetOperandsTuple()' in s:
+                  s = s.replace('static consteval auto GetOperandsTuple()',
+                                'static constexpr auto GetOperandsTuple()')
+                  open(p, 'w', encoding='utf-8').write(s)
+                  print('patched consteval:', p)
+          except FileNotFoundError:
+              pass
           PY
           cd ../..
           python3 scripts/dartvm_make_version.py dartsdk/v3.12.2 \
@@ -79,6 +125,7 @@ jobs:
           CC: clang
           CXX: clang++
         run: |
+          set -o pipefail
           mkdir -p out
           python3 blutter/blutter.py App out \
             --dart-version 3.12.2_ios_arm64 --no-analysis 2>&1 | tee blutter_run.log
