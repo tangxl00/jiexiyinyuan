@@ -131,15 +131,19 @@ jobs:
           set -o pipefail
           mkdir -p out
           python3 blutter/blutter.py App out \
-            --dart-version 3.12.2_ios_arm64 --no-analysis 2>&1 | tee blutter_run.log
+            --dart-version 3.12.2_ios_arm64 2>&1 | tee blutter_run.log
 
       - name: Collect key strings from blutter output
         run: |
-          echo '=== files ===' > key_hints.txt
-          find out -type f | head -50 >> key_hints.txt
-          echo '=== sign/shark/encrypt related lines ===' >> key_hints.txt
-          grep -rniE 'shark|signPrefix|signSuffix|encrypt|SharkCrypto|md5|aes|secret' \
-            out 2>/dev/null | head -300 >> key_hints.txt || true
+          echo '=== sign/shark/encrypt related lines ===' > key_hints.txt
+          grep -rniE 'shark|signPrefix|signSuffix|encrypt|SharkCrypto|md5|aes|secret|\[-\[sj\]-\]' \
+            out 2>/dev/null | head -400 >> key_hints.txt || true
+          echo '=== shark_encrypt/crypto asm with IL ===' >> key_hints.txt
+          cat out/asm/shengjian/utils/shark_encrypt.dart >> key_hints.txt 2>/dev/null || true
+          cat out/asm/shengjian/api/crypto.dart >> key_hints.txt 2>/dev/null || true
+          echo '=== candidate fixed strings in pp.txt ===' >> key_hints.txt
+          grep -oE 'String: "[A-Za-z0-9+/]{16,64}={0,2}"' out/pp.txt \
+            | head -200 >> key_hints.txt || true
 
       - name: Upload blutter output as artifact
         uses: actions/upload-artifact@v4
