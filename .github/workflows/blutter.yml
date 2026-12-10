@@ -72,7 +72,12 @@ jobs:
 
       # 用 --dart-version 走"无 libflutter"路径：输入直接是 App (iOS AOT)。
       # --no-analysis 省掉代码分析，只需对象池字符串。
+      # Dart 3.12 的 bitfield.h 用 sizeof 表达式作模板实参，GCC 拒绝、Clang 接受。
+      # 用 clang 编译 Dart VM（Ubuntu runner 自带）。
       - name: Run blutter on the iOS AOT snapshot
+        env:
+          CC: clang
+          CXX: clang++
         run: |
           mkdir -p out
           python3 blutter/blutter.py App out \
